@@ -9,7 +9,7 @@ Read **[AGENTS.md](AGENTS.md)** and follow it — it installs and activates this
 
 ## For humans: quick start (any machine)
 ```
-git clone <THIS_REPO_URL> ~/.ai-skills/jira
+git clone https://github.com/Beauty1029/jira-skill.git ~/.ai-skills/jira
 ~/.ai-skills/jira/install.sh auto        # Claude Code + GitHub Copilot, whichever is present
 python3 ~/.ai-skills/jira/scripts/jira.py config init myprofile \
   --site https://xxx.atlassian.net --email me@example.com --project KEY --set-default   # token prompted, hidden

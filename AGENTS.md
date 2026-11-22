@@ -6,7 +6,7 @@ Do not ask the user for their API token in chat, and never print or commit it.
 ## 1. Get the files (skip if already at ~/.ai-skills/jira)
 ```
 mkdir -p ~/.ai-skills
-git clone <THIS_REPO_URL> ~/.ai-skills/jira      # or: git -C ~/.ai-skills/jira pull   if it exists
+git clone https://github.com/Beauty1029/jira-skill.git ~/.ai-skills/jira      # or: git -C ~/.ai-skills/jira pull   if it exists
 ```
 Requires only `python3` (3.8+) and `git`.
 
