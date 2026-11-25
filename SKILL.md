@@ -30,16 +30,58 @@ Prefer `--token-stdin` / the prompt over `--token` (flags are visible in `ps`).
 ```
 whoami                                  verify connection
 projects                                list projects
-search "<JQL>" [--max N]                bare JQL is auto-scoped to the default project
-get KEY [--comments] [--raw]
+search "<JQL>" [--max N] [--all] [--fields a,b]   bare JQL is auto-scoped to the default project
+get KEY [--comments] [--raw] [--fields a,b] [--times] [--links]
 create "Summary" [--type Task] [-d "markdown"|-] [--file f.md] [--parent KEY] [--labels a,b] [--project KEY]
+                 [--field NAME=VALUE]... [--field-json NAME=JSON]... [--assignee WHO]
 update KEY [--summary S] [-d markdown|-] [--file f.md] [--labels a,b]
+           [--field NAME=VALUE]... [--field-json NAME=JSON]... [--assignee WHO]
 comment KEY "markdown" | - | --file f.md
 transition KEY [status]                 omit status to list available transitions
+assign KEY WHO                          WHO = email | display name | accountId | me | none
+fields [filter] [--custom]              list field names -> ids (find custom field ids here)
+link-types                              list link types and their outward/inward phrases
+link KEY RELATION OTHER                 e.g. link A-1 blocks A-2 | link A-1 "is blocked by" A-2 | link A-1 "relates to" A-3
+unlink LINK_ID --yes                    link ids come from: get KEY --links
 delete KEY --yes
 md2adf "markdown"                       preview the Jira (ADF) conversion
+--version
 ```
 Issue type names are per-project (e.g. Task/任務); `create` errors with the valid list if wrong.
+
+## Custom fields, assignee, links (v1.1)
+- **Fields are addressed by name, id, or alias** — never hardcode `customfield_NNNNN`; ids differ per Jira site, names don't.
+  `--field "Agent Lock=orch-0708-a3f2"`, `--field "Reopen Count=3"`, `--field "Stage Entered At=2026-11-25T10:00:00.000+0800"`.
+  The value is converted using the field's type (text, number, date/datetime, option, user, multi-value `a,b`, rich-text → ADF).
+  Empty value clears the field (`--field "Agent Lock="`). Raw escape hatch: `--field-json NAME='{"value":"x"}'`.
+- A raw `customfield_NNNNN` id always works. If two fields share a display name the command refuses and lists the ids;
+  pin one with an alias in the profile file (or env): `JIRA_FIELD_AGENT_LOCK=customfield_10046` → `--field "agent lock=..."`.
+- **Read extras are opt-in** so default output stays small: `get KEY --fields "Agent Lock,Updated" --times --links --comments`;
+  `search "<JQL>" --fields "Agent Lock,Updated" --all`. `--times` adds `created`/`updated` to the issue and each comment.
+  Extra values appear under a `fields` object keyed by the name you typed.
+- A field must be on the project's create/edit screen to be writable; otherwise Jira answers HTTP 400 (the message is shown).
+
+## Backward compatibility (guarantee)
+Version 1.1 is **additive only**. Every 1.0 command, flag, output shape and HTTP request is unchanged when the new flags/commands
+are not used (checked by replaying the 1.0 commands against 1.0 and 1.1 with identical fake responses). Frameworks or sessions
+written against 1.0 keep working without edits, and a profile file without `JIRA_FIELD_*` keys behaves exactly as before.
+Check the installed version with `jira.py --version`.
+
+## Mapping from Atlassian-MCP-style operations (for frameworks written against the MCP, e.g. SDLC framework v2)
+| MCP-style operation | this CLI |
+|---|---|
+| search issues (JQL) | `search "<JQL>" [--all] [--fields ...]` |
+| get issue / get comments | `get KEY --comments [--times]` |
+| create / edit issue | `create ...` / `update KEY ...` (custom fields via `--field`) |
+| add comment | `comment KEY ...` |
+| get transitions, then transition | `transition KEY` (lists, ids are per current status) then `transition KEY "<status>"` |
+| create issue link | `link KEY blocks OTHER` |
+| lookup account id / assign | `assign KEY WHO` |
+| read/write a custom field (e.g. Agent Lock) | `get KEY --fields "Agent Lock"` / `update KEY --field "Agent Lock=..."` |
+| field metadata | `fields [filter] --custom` |
+Not covered (use the Jira UI or REST directly): worklogs, Confluence, Compass, attachments.
+Note: comments are authored by the account whose token is configured — if the same account is used by a human and by agents,
+prefix agent comments with an identifier (e.g. `[agent-id]`) so they can be told apart.
 
 ## Rich text (descriptions AND comments)
 Markdown is converted to Jira formatting: `# headings`, `**bold**`, `*italic*`, `~~strike~~`, `++underline++`,

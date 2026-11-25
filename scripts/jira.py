@@ -8,6 +8,7 @@ Config precedence: CLI flags > env vars > profile file.
 """
 import argparse, base64, getpass, json, os, re, stat, sys, urllib.request, urllib.error, urllib.parse
 
+__version__ = "1.1.0"  # 1.1.0: additive only (custom fields, links, assign, read-side extras); 1.0.x commands/outputs unchanged
 CFG_DIR = os.path.expanduser("~/.config/jira")
 
 # ---------- config ----------
@@ -38,6 +39,8 @@ def resolve(a):
         "url": pick(a.site, "JIRA_URL"), "email": pick(a.email, "JIRA_EMAIL"),
         "token": pick(a.token, "JIRA_TOKEN"), "project": pick(a.project, "JIRA_PROJECT"),
         "profile": prof,
+        # optional field-name aliases: JIRA_FIELD_AGENT_LOCK=customfield_11719 (profile file or env)
+        "aliases": {k.upper(): v for k, v in list(f.items()) + list(os.environ.items()) if k.upper().startswith("JIRA_FIELD_")},
     }
     if c["url"]:
         c["url"] = c["url"].rstrip("/")
@@ -163,6 +166,95 @@ def adf2text(n):
     if t == "listItem": return "- " + inner.strip() + "\n"
     return inner
 
+# ---------- fields / users (additive helpers, v1.1) ----------
+_CACHE = {}
+
+def field_index(c):
+    if "fields" not in _CACHE:
+        _CACHE["fields"] = api(c, "GET", "/rest/api/3/field")
+    return _CACHE["fields"]
+
+def find_field(c, name):
+    """name may be: alias (JIRA_FIELD_<NAME>), field id (customfield_123 / summary), or display name (case-insensitive)."""
+    name = name.strip()
+    alias = (c.get("aliases") or {}).get("JIRA_FIELD_" + re.sub(r"\W+", "_", name).upper())
+    if alias: name = alias
+    idx = field_index(c)
+    hit = [f for f in idx if f.get("id") == name or f.get("key") == name]
+    if not hit: hit = [f for f in idx if (f.get("name") or "").lower() == name.lower()]
+    if not hit:
+        if re.match(r"^customfield_\d+$", name): return {"id": name, "name": name, "schema": {}}
+        die("unknown field '%s'. List with: jira.py fields %s" % (name, name))
+    if len(hit) > 1:
+        die("field name '%s' is ambiguous: %s. Use the id, or set alias JIRA_FIELD_%s=<id> in the profile." %
+            (name, ", ".join("%s(%s)" % (f["id"], f.get("name")) for f in hit), re.sub(r"\W+", "_", name).upper()))
+    return hit[0]
+
+def resolve_user(c, who):
+    if who.lower() in ("me", "self"): return api(c, "GET", "/rest/api/3/myself")["accountId"]
+    if "@" not in who and " " not in who and re.match(r"^[0-9a-zA-Z:\-]{20,}$", who): return who  # looks like an accountId
+    r = api(c, "GET", "/rest/api/3/user/search", params={"query": who})
+    r = [u for u in r if u.get("accountType", "atlassian") == "atlassian"] or r
+    exact = [u for u in r if who.lower() in ((u.get("emailAddress") or "").lower(), (u.get("displayName") or "").lower())]
+    r = exact or r
+    if len(r) == 1: return r[0]["accountId"]
+    die("user '%s' %s: %s" % (who, "not found" if not r else "is ambiguous",
+                              ", ".join("%s <%s>" % (u.get("displayName"), u.get("emailAddress") or u["accountId"]) for u in r[:8])))
+
+def coerce(c, f, raw):
+    """CLI text -> API value, driven by the field's schema. Empty string clears the field."""
+    if raw == "": return None
+    s = f.get("schema") or {}
+    t, custom, system = s.get("type"), s.get("custom", ""), s.get("system", "")
+    if t == "number":
+        try: v = float(raw)
+        except ValueError: die("field %s expects a number, got '%s'" % (f["id"], raw))
+        return int(v) if v == int(v) else v
+    if t == "string":
+        return md2adf(raw) if (custom.endswith(":textarea") or system == "description") else raw
+    if t in ("datetime", "date"): return raw
+    if t == "option": return {"value": raw}
+    if t == "user": return {"accountId": resolve_user(c, raw)}
+    if t == "array":
+        items = [x.strip() for x in raw.split(",") if x.strip()]
+        it = s.get("items")
+        if it == "option": return [{"value": x} for x in items]
+        if it == "user": return [{"accountId": resolve_user(c, x)} for x in items]
+        if it in ("string", None): return items
+        return [{"name": x} for x in items]
+    try: return json.loads(raw)
+    except ValueError: return raw
+
+def parse_fields(c, pairs, json_pairs):
+    """--field NAME=VALUE (schema-coerced) and --field-json NAME=<raw JSON> -> {field_id: value}"""
+    res = {}
+    for kind, lst in (("text", pairs or []), ("json", json_pairs or [])):
+        for p in lst:
+            if "=" not in p: die("--field expects NAME=VALUE, got '%s'" % p)
+            n, v = p.split("=", 1); f = find_field(c, n)
+            if kind == "json":
+                try: res[f["id"]] = json.loads(v)
+                except ValueError as e: die("--field-json %s: invalid JSON (%s)" % (n, e))
+            else: res[f["id"]] = coerce(c, f, v)
+    return res
+
+def render(v):
+    """API value -> compact readable value."""
+    if isinstance(v, dict):
+        if v.get("type") == "doc": return adf2text(v).strip()
+        for k in ("displayName", "value", "name"):
+            if k in v: return v[k]
+        return v
+    if isinstance(v, list): return [render(x) for x in v]
+    return v
+
+def extra_fields(c, spec):
+    """'a,b' -> ([ids], [(label, id)])"""
+    pairs = []
+    for n in [x for x in (spec or "").split(",") if x.strip()]:
+        pairs.append((n.strip(), find_field(c, n)["id"]))
+    return pairs
+
 # ---------- commands ----------
 def out(o):
     print(json.dumps(o, ensure_ascii=False, indent=2))
@@ -215,19 +307,51 @@ def cmd_projects(a, c):
 def cmd_search(a, c):
     jql = a.jql
     if a.project and "project" not in jql.lower(): jql = "project=%s AND (%s)" % (a.project, jql)
-    r = api(c, "GET", "/rest/api/3/search/jql", params={"jql": jql, "maxResults": a.max, "fields": "summary,status,issuetype,assignee"})
-    out([{"key": i["key"], "summary": i["fields"]["summary"], "status": i["fields"]["status"]["name"],
-          "type": i["fields"]["issuetype"]["name"], "assignee": (i["fields"].get("assignee") or {}).get("displayName")} for i in r.get("issues", [])])
+    extra = extra_fields(c, getattr(a, "fields", None))
+    fl = "summary,status,issuetype,assignee" + "".join("," + i for _, i in extra)
+    params = {"jql": jql, "maxResults": 100 if getattr(a, "all", False) else a.max, "fields": fl}
+    issues = []
+    while True:
+        r = api(c, "GET", "/rest/api/3/search/jql", params=params)
+        issues += r.get("issues", [])
+        if not getattr(a, "all", False) or r.get("isLast", True) or not r.get("nextPageToken") or len(issues) >= 5000: break
+        params["nextPageToken"] = r["nextPageToken"]
+    rows = []
+    for i in issues:
+        row = {"key": i["key"], "summary": i["fields"]["summary"], "status": i["fields"]["status"]["name"],
+               "type": i["fields"]["issuetype"]["name"], "assignee": (i["fields"].get("assignee") or {}).get("displayName")}
+        if extra: row["fields"] = {lbl: render(i["fields"].get(fid)) for lbl, fid in extra}
+        rows.append(row)
+    out(rows)
 
 def cmd_get(a, c):
-    r = api(c, "GET", "/rest/api/3/issue/" + a.key, params={"fields": "summary,status,issuetype,assignee,description,labels,priority,comment"})
+    extra = extra_fields(c, getattr(a, "fields", None))
+    times, links = getattr(a, "times", False), getattr(a, "links", False)
+    fl = "summary,status,issuetype,assignee,description,labels,priority,comment"
+    if times: fl += ",created,updated"
+    if links: fl += ",issuelinks"
+    fl += "".join("," + i for _, i in extra)
+    r = api(c, "GET", "/rest/api/3/issue/" + a.key, params={"fields": fl})
     f = r["fields"]
     res = {"key": r["key"], "summary": f["summary"], "status": f["status"]["name"], "type": f["issuetype"]["name"],
            "assignee": (f.get("assignee") or {}).get("displayName"), "labels": f.get("labels"),
            "description": adf2text(f.get("description")).strip() if f.get("description") else None}
     if a.raw: res["description_adf"] = f.get("description")
+    if times: res["created"], res["updated"] = f.get("created"), f.get("updated")
+    if extra: res["fields"] = {lbl: render(f.get(fid)) for lbl, fid in extra}
+    if links:
+        res["links"] = []
+        for l in f.get("issuelinks", []):
+            o = l.get("outwardIssue") or l.get("inwardIssue") or {}
+            res["links"].append({"id": l["id"], "relation": l["type"]["outward"] if "outwardIssue" in l else l["type"]["inward"],
+                                 "key": o.get("key"), "summary": (o.get("fields") or {}).get("summary"),
+                                 "status": ((o.get("fields") or {}).get("status") or {}).get("name")})
     if a.comments:
-        res["comments"] = [{"id": x["id"], "author": x["author"]["displayName"], "text": adf2text(x["body"]).strip()} for x in f.get("comment", {}).get("comments", [])]
+        res["comments"] = []
+        for x in f.get("comment", {}).get("comments", []):
+            cm = {"id": x["id"], "author": x["author"]["displayName"], "text": adf2text(x["body"]).strip()}
+            if times: cm["created"], cm["updated"] = x.get("created"), x.get("updated")
+            res["comments"].append(cm)
     out(res)
 
 def issuetype(c, proj, name):
@@ -244,6 +368,8 @@ def cmd_create(a, c):
     if d: fields["description"] = md2adf(d)
     if a.parent: fields["parent"] = {"key": a.parent}
     if a.labels: fields["labels"] = a.labels.split(",")
+    if getattr(a, "assignee", None): fields["assignee"] = None if a.assignee.lower() in ("none", "unassigned") else {"accountId": resolve_user(c, a.assignee)}
+    fields.update(parse_fields(c, getattr(a, "field", None), getattr(a, "field_json", None)))
     r = api(c, "POST", "/rest/api/3/issue", {"fields": fields})
     out({"key": r["key"], "url": "%s/browse/%s" % (c["url"], r["key"])})
 
@@ -253,9 +379,45 @@ def cmd_update(a, c):
     d = body_text(a, "description")
     if d is not None: fields["description"] = md2adf(d)
     if a.labels: fields["labels"] = a.labels.split(",")
+    if getattr(a, "assignee", None): fields["assignee"] = None if a.assignee.lower() in ("none", "unassigned") else {"accountId": resolve_user(c, a.assignee)}
+    fields.update(parse_fields(c, getattr(a, "field", None), getattr(a, "field_json", None)))
     if not fields: die("nothing to update")
     api(c, "PUT", "/rest/api/3/issue/" + a.key, {"fields": fields})
     out({"key": a.key, "updated": list(fields)})
+
+# ---------- new commands (v1.1, additive) ----------
+def cmd_fields(a, c):
+    flt = (a.filter or "").lower()
+    rows = [{"id": f["id"], "name": f.get("name"), "type": (f.get("schema") or {}).get("type"), "custom": bool(f.get("custom"))}
+            for f in field_index(c)
+            if (not a.custom or f.get("custom")) and (not flt or flt in (f.get("name") or "").lower() or flt in f["id"].lower())]
+    out(rows)
+
+def cmd_assign(a, c):
+    who = a.assignee
+    aid = None if who.lower() in ("none", "unassigned") else resolve_user(c, who)
+    api(c, "PUT", "/rest/api/3/issue/%s/assignee" % a.key, {"accountId": aid})
+    out({"key": a.key, "assignee": who})
+
+def cmd_link_types(a, c):
+    out([{"name": t["name"], "outward": t["outward"], "inward": t["inward"]} for t in api(c, "GET", "/rest/api/3/issueLinkType").get("issueLinkTypes", [])])
+
+def cmd_link(a, c):
+    """link A blocks B  /  link A "is blocked by" B  /  link A Blocks B (type name = outward direction)"""
+    types = api(c, "GET", "/rest/api/3/issueLinkType").get("issueLinkTypes", [])
+    w = a.relation.strip().lower()
+    for t in types:
+        if w in (t["name"].lower(), t["outward"].lower()): out_k, in_k = a.key, a.other; break
+        if w == t["inward"].lower(): in_k, out_k = a.key, a.other; break
+    else:
+        die("unknown link type '%s'. Available: %s" % (a.relation, "; ".join("%s [%s / %s]" % (t["name"], t["outward"], t["inward"]) for t in types)))
+    api(c, "POST", "/rest/api/3/issueLink", {"type": {"name": t["name"]}, "inwardIssue": {"key": in_k}, "outwardIssue": {"key": out_k}})
+    out({"linked": "%s %s %s" % (out_k, t["outward"], in_k)})
+
+def cmd_unlink(a, c):
+    if not a.yes: die("refusing to remove link %s without --yes (confirm with the user first)" % a.id)
+    api(c, "DELETE", "/rest/api/3/issueLink/" + a.id)
+    out({"id": a.id, "removed": True})
 
 def cmd_comment(a, c):
     t = body_text(a)
@@ -287,6 +449,7 @@ def main():
     for f in ("--site", "--email", "--token", "--project", "--profile"):
         g.add_argument(f, default=argparse.SUPPRESS)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, parents=[g])
+    p.add_argument("--version", action="version", version="jira.py " + __version__)
     s = p.add_subparsers(dest="cmd", required=True)
     def add(name, fn, *args, **kw):
         sp = s.add_parser(name, parents=[g], conflict_handler="resolve"); sp.set_defaults(fn=fn)
@@ -295,11 +458,24 @@ def main():
     sp = add("config", cmd_config, (["action"], {"choices": ["init", "list", "use", "show"]}), (["name"], {"nargs": "?"}),
              (["--token-stdin"], {"action": "store_true"}), (["--set-default"], {"action": "store_true"}))
     add("whoami", cmd_whoami); add("projects", cmd_projects)
-    add("search", cmd_search, (["jql"], {}), (["--max"], {"type": int, "default": 20}))
-    add("get", cmd_get, (["key"], {}), (["--comments"], {"action": "store_true"}), (["--raw"], {"action": "store_true"}))
+    fld = [(["--field"], {"action": "append", "metavar": "NAME=VALUE", "help": "set any field by name/id/alias; value coerced by field type; empty value clears (repeatable)"}),
+           (["--field-json"], {"action": "append", "metavar": "NAME=JSON", "help": "set a field to a raw JSON value (repeatable)"}),
+           (["--assignee"], {"help": "email | display name | accountId | me | none"})]
+    add("search", cmd_search, (["jql"], {}), (["--max"], {"type": int, "default": 20}),
+        (["--fields"], {"help": "extra fields to include, comma-separated names/ids (adds a 'fields' object per row)"}),
+        (["--all"], {"action": "store_true", "help": "follow pagination (ignores --max, cap 5000)"}))
+    add("get", cmd_get, (["key"], {}), (["--comments"], {"action": "store_true"}), (["--raw"], {"action": "store_true"}),
+        (["--fields"], {"help": "extra fields to include, comma-separated names/ids (adds a 'fields' object)"}),
+        (["--times"], {"action": "store_true", "help": "add created/updated to the issue and to each comment"}),
+        (["--links"], {"action": "store_true", "help": "add issue links (with link ids)"}))
     add("create", cmd_create, (["summary"], {}), (["--type"], {"default": "Task"}), (["--description", "-d"], {"help": "Markdown; '-' = stdin"}),
-        (["--file"], {"help": "read description from file"}), (["--parent"], {}), (["--labels"], {}))
-    add("update", cmd_update, (["key"], {}), (["--summary"], {}), (["--description", "-d"], {}), (["--file"], {}), (["--labels"], {}))
+        (["--file"], {"help": "read description from file"}), (["--parent"], {}), (["--labels"], {}), *fld)
+    add("update", cmd_update, (["key"], {}), (["--summary"], {}), (["--description", "-d"], {}), (["--file"], {}), (["--labels"], {}), *fld)
+    add("fields", cmd_fields, (["filter"], {"nargs": "?", "help": "substring of name/id"}), (["--custom"], {"action": "store_true"}))
+    add("assign", cmd_assign, (["key"], {}), (["assignee"], {"help": "email | display name | accountId | me | none"}))
+    add("link-types", cmd_link_types)
+    add("link", cmd_link, (["key"], {}), (["relation"], {"help": "e.g. blocks | 'is blocked by' | relates to | link type name"}), (["other"], {}))
+    add("unlink", cmd_unlink, (["id"], {"help": "link id from: get KEY --links"}), (["--yes"], {"action": "store_true"}))
     add("comment", cmd_comment, (["key"], {}), (["text"], {"nargs": "?", "help": "Markdown; '-' = stdin"}), (["--file"], {}))
     add("transition", cmd_transition, (["key"], {}), (["status"], {"nargs": "?", "help": "omit to list"}))
     add("delete", cmd_delete, (["key"], {}), (["--yes"], {"action": "store_true"}))
