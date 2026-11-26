@@ -8,7 +8,7 @@ Config precedence: CLI flags > env vars > profile file.
 """
 import argparse, base64, getpass, json, os, re, stat, sys, urllib.request, urllib.error, urllib.parse
 
-__version__ = "1.1.0"  # 1.1.0: additive only (custom fields, links, assign, read-side extras); 1.0.x commands/outputs unchanged
+__version__ = "1.1.1"  # 1.1.0: additive only (custom fields, links, assign, read-side extras); 1.0.x commands/outputs unchanged
 CFG_DIR = os.path.expanduser("~/.config/jira")
 
 # ---------- config ----------
@@ -257,6 +257,7 @@ def extra_fields(c, spec):
 
 # ---------- commands ----------
 def out(o):
+    if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(o, ensure_ascii=False, indent=2))
 
 def body_text(a, attr="text"):
@@ -411,7 +412,7 @@ def cmd_link(a, c):
         if w == t["inward"].lower(): in_k, out_k = a.key, a.other; break
     else:
         die("unknown link type '%s'. Available: %s" % (a.relation, "; ".join("%s [%s / %s]" % (t["name"], t["outward"], t["inward"]) for t in types)))
-    api(c, "POST", "/rest/api/3/issueLink", {"type": {"name": t["name"]}, "inwardIssue": {"key": in_k}, "outwardIssue": {"key": out_k}})
+    api(c, "POST", "/rest/api/3/issueLink", {"type": {"name": t["name"]}, "inwardIssue": {"key": out_k}, "outwardIssue": {"key": in_k}})
     out({"linked": "%s %s %s" % (out_k, t["outward"], in_k)})
 
 def cmd_unlink(a, c):
