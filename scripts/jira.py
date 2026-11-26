@@ -54,6 +54,7 @@ def need(c, *keys):
         die("missing config: %s. Run: jira.py config init --site URL --email EMAIL (token via prompt/--token-stdin)" % ", ".join(miss))
 
 def die(msg, code=1):
+    if hasattr(sys.stderr, "reconfigure"): sys.stderr.reconfigure(encoding="utf-8")
     print("ERROR: " + msg, file=sys.stderr); sys.exit(code)
 
 # ---------- http ----------
