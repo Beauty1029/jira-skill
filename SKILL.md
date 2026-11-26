@@ -47,7 +47,11 @@ delete KEY --yes
 md2adf "markdown"                       preview the Jira (ADF) conversion
 --version
 ```
-Issue type names are per-project (e.g. Task/任務); `create` errors with the valid list if wrong.
+Issue type names are per-project (e.g. Task/任務); the default `--type Task` fails where the project uses localized names
+(e.g. POC1 has 任務/故事/漏洞/子任務/大型工作 -> pass `--type 任務`). `create` errors with the valid list if wrong.
+
+Markdown notes: panels (`:::info|note|warning|success|error` ... `:::`) only convert when the opening `:::info` is alone on its
+line and the closing `:::` is on its own line; otherwise the text is left as a plain paragraph. Preview with `md2adf`.
 
 ## Custom fields, assignee, links (v1.1)
 - **Fields are addressed by name, id, or alias** — never hardcode `customfield_NNNNN`; ids differ per Jira site, names don't.
