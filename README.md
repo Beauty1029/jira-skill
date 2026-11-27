@@ -18,8 +18,8 @@ python3 ~/.ai-skills/jira/scripts/jira.py whoami
 
 ## What it can do
 search / get / create / update / comment / transition / delete, plus (v1.1) custom fields by name (`--field "Agent Lock=..."`),
-assignee, issue links, field discovery (`fields`), opt-in read extras (`--fields --times --links --all`).
-v1.1 is additive: v1.0 commands and outputs are unchanged. Full reference in [SKILL.md](SKILL.md).
+assignee, issue links, field discovery (`fields`), opt-in read extras (`--fields --times --links --all`), and (v1.2) `--ids` for author/assignee/reporter accountIds.
+v1.1/v1.2 are additive: v1.0 commands and outputs are unchanged. Full reference in [SKILL.md](SKILL.md).
 
 ## Using it in other projects / tools
 - The Claude and Copilot installs are user-level, so every project on the machine gets the skill. Pick the project per call with `--project KEY` (or `JIRA_PROJECT`).

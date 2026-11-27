@@ -30,8 +30,8 @@ Prefer `--token-stdin` / the prompt over `--token` (flags are visible in `ps`).
 ```
 whoami                                  verify connection
 projects                                list projects
-search "<JQL>" [--max N] [--all] [--fields a,b]   bare JQL is auto-scoped to the default project
-get KEY [--comments] [--raw] [--fields a,b] [--times] [--links]
+search "<JQL>" [--max N] [--all] [--fields a,b] [--ids]   bare JQL is auto-scoped to the default project
+get KEY [--comments] [--raw] [--fields a,b] [--times] [--links] [--ids]
 create "Summary" [--type Task] [-d "markdown"|-] [--file f.md] [--parent KEY] [--labels a,b] [--project KEY]
                  [--field NAME=VALUE]... [--field-json NAME=JSON]... [--assignee WHO]
 update KEY [--summary S] [-d markdown|-] [--file f.md] [--labels a,b]
@@ -65,9 +65,16 @@ line and the closing `:::` is on its own line; otherwise the text is left as a p
   Extra values appear under a `fields` object keyed by the name you typed.
 - A field must be on the project's create/edit screen to be writable; otherwise Jira answers HTTP 400 (the message is shown).
 
+## Who wrote it: accountIds (v1.2)
+Display names are not unique and not stable. Add `--ids` to get stable accountIds:
+`get KEY --comments --ids` adds `assigneeId`, `reporterId`, `reporter`, and per comment `authorId` + `authorType`
+(`atlassian` = person, `app` = bot/integration); `search ... --ids` adds `assigneeId`/`reporterId` per row.
+Compare them with `whoami` (its `accountId`) to tell "my own comment/ticket" from someone else's, or to check that a comment came
+from a registered approver. Without `--ids` the output has no extra keys (and no extra fields are requested).
+
 ## Backward compatibility (guarantee)
-Version 1.1 is **additive only**. Every 1.0 command, flag, output shape and HTTP request is unchanged when the new flags/commands
-are not used (checked by replaying the 1.0 commands against 1.0 and 1.1 with identical fake responses). Frameworks or sessions
+Version 1.2 (like 1.1) is **additive only**. Every 1.0 / 1.1 command, flag, output shape and HTTP request is unchanged when the new flags/commands
+are not used (checked by replaying the earlier commands against the previous and new version with identical fake responses). Frameworks or sessions
 written against 1.0 keep working without edits, and a profile file without `JIRA_FIELD_*` keys behaves exactly as before.
 Check the installed version with `jira.py --version`.
 

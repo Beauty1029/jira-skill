@@ -8,7 +8,7 @@ Config precedence: CLI flags > env vars > profile file.
 """
 import argparse, base64, getpass, json, os, re, stat, sys, urllib.request, urllib.error, urllib.parse
 
-__version__ = "1.1.1"  # 1.1.0: additive only (custom fields, links, assign, read-side extras); 1.0.x commands/outputs unchanged
+__version__ = "1.2.0"  # 1.2.0: opt-in --ids (accountIds of authors/assignee/reporter). 1.1.0: custom fields, links, assign, read extras. All additive; 1.0.x outputs unchanged
 CFG_DIR = os.path.expanduser("~/.config/jira")
 
 # ---------- config ----------
@@ -306,11 +306,16 @@ def cmd_projects(a, c):
     r = api(c, "GET", "/rest/api/3/project/search", params={"maxResults": 100})
     out([{"key": p["key"], "name": p["name"]} for p in r.get("values", [])])
 
+def acct(u):
+    """accountId of a user object, or None (unassigned / deleted user)."""
+    return (u or {}).get("accountId")
+
 def cmd_search(a, c):
     jql = a.jql
     if a.project and "project" not in jql.lower(): jql = "project=%s AND (%s)" % (a.project, jql)
     extra = extra_fields(c, getattr(a, "fields", None))
-    fl = "summary,status,issuetype,assignee" + "".join("," + i for _, i in extra)
+    ids = getattr(a, "ids", False)
+    fl = "summary,status,issuetype,assignee" + (",reporter" if ids else "") + "".join("," + i for _, i in extra)
     params = {"jql": jql, "maxResults": 100 if getattr(a, "all", False) else a.max, "fields": fl}
     issues = []
     while True:
@@ -322,6 +327,7 @@ def cmd_search(a, c):
     for i in issues:
         row = {"key": i["key"], "summary": i["fields"]["summary"], "status": i["fields"]["status"]["name"],
                "type": i["fields"]["issuetype"]["name"], "assignee": (i["fields"].get("assignee") or {}).get("displayName")}
+        if ids: row["assigneeId"], row["reporterId"] = acct(i["fields"].get("assignee")), acct(i["fields"].get("reporter"))
         if extra: row["fields"] = {lbl: render(i["fields"].get(fid)) for lbl, fid in extra}
         rows.append(row)
     out(rows)
@@ -329,7 +335,8 @@ def cmd_search(a, c):
 def cmd_get(a, c):
     extra = extra_fields(c, getattr(a, "fields", None))
     times, links = getattr(a, "times", False), getattr(a, "links", False)
-    fl = "summary,status,issuetype,assignee,description,labels,priority,comment"
+    ids = getattr(a, "ids", False)
+    fl = "summary,status,issuetype,assignee,description,labels,priority,comment" + (",reporter" if ids else "")
     if times: fl += ",created,updated"
     if links: fl += ",issuelinks"
     fl += "".join("," + i for _, i in extra)
@@ -340,6 +347,9 @@ def cmd_get(a, c):
            "description": adf2text(f.get("description")).strip() if f.get("description") else None}
     if a.raw: res["description_adf"] = f.get("description")
     if times: res["created"], res["updated"] = f.get("created"), f.get("updated")
+    if ids:
+        res["assigneeId"], res["reporterId"] = acct(f.get("assignee")), acct(f.get("reporter"))
+        res["reporter"] = (f.get("reporter") or {}).get("displayName")
     if extra: res["fields"] = {lbl: render(f.get(fid)) for lbl, fid in extra}
     if links:
         res["links"] = []
@@ -353,6 +363,7 @@ def cmd_get(a, c):
         for x in f.get("comment", {}).get("comments", []):
             cm = {"id": x["id"], "author": x["author"]["displayName"], "text": adf2text(x["body"]).strip()}
             if times: cm["created"], cm["updated"] = x.get("created"), x.get("updated")
+            if ids: cm["authorId"], cm["authorType"] = acct(x.get("author")), (x.get("author") or {}).get("accountType")
             res["comments"].append(cm)
     out(res)
 
@@ -465,11 +476,13 @@ def main():
            (["--assignee"], {"help": "email | display name | accountId | me | none"})]
     add("search", cmd_search, (["jql"], {}), (["--max"], {"type": int, "default": 20}),
         (["--fields"], {"help": "extra fields to include, comma-separated names/ids (adds a 'fields' object per row)"}),
-        (["--all"], {"action": "store_true", "help": "follow pagination (ignores --max, cap 5000)"}))
+        (["--all"], {"action": "store_true", "help": "follow pagination (ignores --max, cap 5000)"}),
+        (["--ids"], {"action": "store_true", "help": "add assigneeId / reporterId (accountIds) to each row"}))
     add("get", cmd_get, (["key"], {}), (["--comments"], {"action": "store_true"}), (["--raw"], {"action": "store_true"}),
         (["--fields"], {"help": "extra fields to include, comma-separated names/ids (adds a 'fields' object)"}),
         (["--times"], {"action": "store_true", "help": "add created/updated to the issue and to each comment"}),
-        (["--links"], {"action": "store_true", "help": "add issue links (with link ids)"}))
+        (["--links"], {"action": "store_true", "help": "add issue links (with link ids)"}),
+        (["--ids"], {"action": "store_true", "help": "add assigneeId/reporterId/reporter, and authorId/authorType on each comment (accountIds)"}))
     add("create", cmd_create, (["summary"], {}), (["--type"], {"default": "Task"}), (["--description", "-d"], {"help": "Markdown; '-' = stdin"}),
         (["--file"], {"help": "read description from file"}), (["--parent"], {}), (["--labels"], {}), *fld)
     add("update", cmd_update, (["key"], {}), (["--summary"], {}), (["--description", "-d"], {}), (["--file"], {}), (["--labels"], {}), *fld)
