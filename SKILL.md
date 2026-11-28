@@ -94,6 +94,11 @@ Not covered (use the Jira UI or REST directly): worklogs, Confluence, Compass, a
 Note: comments are authored by the account whose token is configured — if the same account is used by a human and by agents,
 prefix agent comments with an identifier (e.g. `[agent-id]`) so they can be told apart.
 
+## Text encoding
+Text given as an argument, via `--file` (read as UTF-8) or on stdin (`-`, read as UTF-8 since 1.2.1) reaches Jira intact.
+Before 1.2.1, on Windows, text piped on stdin (heredocs, pipes) was decoded with the console code page and arrived as `?`:
+if you see `?????` in a Jira field that was written with `-d -` / `comment ... -` on 1.2.0 or older, rewrite it.
+
 ## Rich text (descriptions AND comments)
 Markdown is converted to Jira formatting: `# headings`, `**bold**`, `*italic*`, `~~strike~~`, `++underline++`,
 `` `code` ``, `[text](url)`, `{color:#de350b}red{color}`, `- bullets`, `1. numbered`, `> quote`,

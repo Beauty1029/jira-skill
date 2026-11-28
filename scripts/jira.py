@@ -8,7 +8,7 @@ Config precedence: CLI flags > env vars > profile file.
 """
 import argparse, base64, getpass, json, os, re, stat, sys, urllib.request, urllib.error, urllib.parse
 
-__version__ = "1.2.0"  # 1.2.0: opt-in --ids (accountIds of authors/assignee/reporter). 1.1.0: custom fields, links, assign, read extras. All additive; 1.0.x outputs unchanged
+__version__ = "1.2.1"  # 1.2.1: stdin ('-') is always read as UTF-8 (was the console code page on Windows -> '?'). 1.2.0: opt-in --ids (accountIds of authors/assignee/reporter). 1.1.0: custom fields, links, assign, read extras. All additive; 1.0.x outputs unchanged
 CFG_DIR = os.path.expanduser("~/.config/jira")
 
 # ---------- config ----------
@@ -265,7 +265,11 @@ def body_text(a, attr="text"):
     v = getattr(a, attr, None)
     if getattr(a, "file", None):
         return open(a.file, encoding="utf-8").read()
-    if v == "-": return sys.stdin.read()
+    if v == "-":
+        # Always UTF-8: on Windows sys.stdin uses the console code page (e.g. cp950), which silently turns piped
+        # UTF-8 text (heredocs, pipes) into '?' / mojibake before it ever reaches Jira.
+        buf = getattr(sys.stdin, "buffer", None)
+        return buf.read().decode("utf-8-sig") if buf is not None else sys.stdin.read()
     return v
 
 def cmd_config(a, c):
