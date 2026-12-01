@@ -8,7 +8,7 @@ Config precedence: CLI flags > env vars > profile file.
 """
 import argparse, base64, getpass, json, os, re, stat, sys, urllib.request, urllib.error, urllib.parse
 
-__version__ = "1.2.1"  # 1.2.1: stdin ('-') is always read as UTF-8 (was the console code page on Windows -> '?'). 1.2.0: opt-in --ids (accountIds of authors/assignee/reporter). 1.1.0: custom fields, links, assign, read extras. All additive; 1.0.x outputs unchanged
+__version__ = "1.2.2"  # 1.2.2: refuse a field given twice (flag + --field: the later silently clobbered the earlier, e.g. description emptied); get --history. 1.2.1: stdin ('-') is always read as UTF-8 (was the console code page on Windows -> '?'). 1.2.0: opt-in --ids (accountIds of authors/assignee/reporter). 1.1.0: custom fields, links, assign, read extras. All additive; 1.0.x outputs unchanged
 CFG_DIR = os.path.expanduser("~/.config/jira")
 
 # ---------- config ----------
@@ -239,6 +239,14 @@ def parse_fields(c, pairs, json_pairs):
             else: res[f["id"]] = coerce(c, f, v)
     return res
 
+def merge_extra(fields, extra):
+    """Apply --field/--field-json results on top of the dedicated flags, but REFUSE overlaps: previously
+    `update --file spec.md --field "description="` wrote the spec and then silently overwrote it with an empty value."""
+    clash = sorted(k for k in extra if k in fields)
+    if clash:
+        die("field(s) %s given twice (dedicated flag/--file AND --field/--field-json): use only one of them" % ", ".join(clash))
+    fields.update(extra)
+
 def render(v):
     """API value -> compact readable value."""
     if isinstance(v, dict):
@@ -344,7 +352,8 @@ def cmd_get(a, c):
     if times: fl += ",created,updated"
     if links: fl += ",issuelinks"
     fl += "".join("," + i for _, i in extra)
-    r = api(c, "GET", "/rest/api/3/issue/" + a.key, params={"fields": fl})
+    hist = getattr(a, "history", False)
+    r = api(c, "GET", "/rest/api/3/issue/" + a.key, params=dict({"fields": fl}, **({"expand": "changelog"} if hist else {})))
     f = r["fields"]
     res = {"key": r["key"], "summary": f["summary"], "status": f["status"]["name"], "type": f["issuetype"]["name"],
            "assignee": (f.get("assignee") or {}).get("displayName"), "labels": f.get("labels"),
@@ -362,6 +371,15 @@ def cmd_get(a, c):
             res["links"].append({"id": l["id"], "relation": l["type"]["outward"] if "outwardIssue" in l else l["type"]["inward"],
                                  "key": o.get("key"), "summary": (o.get("fields") or {}).get("summary"),
                                  "status": ((o.get("fields") or {}).get("status") or {}).get("name")})
+    if hist:
+        res["history"] = []
+        for h in (r.get("changelog") or {}).get("histories", []):
+            ch = []
+            for it in h.get("items", []):
+                fr, to = it.get("fromString") or "", it.get("toString") or ""
+                ch.append({"field": it.get("field"), "from": fr[:80], "to": to[:80], "from_len": len(fr), "to_len": len(to)})
+            res["history"].append({"at": h.get("created"), "by": (h.get("author") or {}).get("accountId"),
+                                   "byName": (h.get("author") or {}).get("displayName"), "changes": ch})
     if a.comments:
         res["comments"] = []
         for x in f.get("comment", {}).get("comments", []):
@@ -386,7 +404,7 @@ def cmd_create(a, c):
     if a.parent: fields["parent"] = {"key": a.parent}
     if a.labels: fields["labels"] = a.labels.split(",")
     if getattr(a, "assignee", None): fields["assignee"] = None if a.assignee.lower() in ("none", "unassigned") else {"accountId": resolve_user(c, a.assignee)}
-    fields.update(parse_fields(c, getattr(a, "field", None), getattr(a, "field_json", None)))
+    merge_extra(fields, parse_fields(c, getattr(a, "field", None), getattr(a, "field_json", None)))
     r = api(c, "POST", "/rest/api/3/issue", {"fields": fields})
     out({"key": r["key"], "url": "%s/browse/%s" % (c["url"], r["key"])})
 
@@ -397,7 +415,7 @@ def cmd_update(a, c):
     if d is not None: fields["description"] = md2adf(d)
     if a.labels: fields["labels"] = a.labels.split(",")
     if getattr(a, "assignee", None): fields["assignee"] = None if a.assignee.lower() in ("none", "unassigned") else {"accountId": resolve_user(c, a.assignee)}
-    fields.update(parse_fields(c, getattr(a, "field", None), getattr(a, "field_json", None)))
+    merge_extra(fields, parse_fields(c, getattr(a, "field", None), getattr(a, "field_json", None)))
     if not fields: die("nothing to update")
     api(c, "PUT", "/rest/api/3/issue/" + a.key, {"fields": fields})
     out({"key": a.key, "updated": list(fields)})
@@ -486,7 +504,8 @@ def main():
         (["--fields"], {"help": "extra fields to include, comma-separated names/ids (adds a 'fields' object)"}),
         (["--times"], {"action": "store_true", "help": "add created/updated to the issue and to each comment"}),
         (["--links"], {"action": "store_true", "help": "add issue links (with link ids)"}),
-        (["--ids"], {"action": "store_true", "help": "add assigneeId/reporterId/reporter, and authorId/authorType on each comment (accountIds)"}))
+        (["--ids"], {"action": "store_true", "help": "add assigneeId/reporterId/reporter, and authorId/authorType on each comment (accountIds)"}),
+        (["--history"], {"action": "store_true", "help": "add the change history (who changed which field when; text fields as short previews + lengths)"}))
     add("create", cmd_create, (["summary"], {}), (["--type"], {"default": "Task"}), (["--description", "-d"], {"help": "Markdown; '-' = stdin"}),
         (["--file"], {"help": "read description from file"}), (["--parent"], {}), (["--labels"], {}), *fld)
     add("update", cmd_update, (["key"], {}), (["--summary"], {}), (["--description", "-d"], {}), (["--file"], {}), (["--labels"], {}), *fld)

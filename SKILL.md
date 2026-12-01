@@ -31,7 +31,7 @@ Prefer `--token-stdin` / the prompt over `--token` (flags are visible in `ps`).
 whoami                                  verify connection
 projects                                list projects
 search "<JQL>" [--max N] [--all] [--fields a,b] [--ids]   bare JQL is auto-scoped to the default project
-get KEY [--comments] [--raw] [--fields a,b] [--times] [--links] [--ids]
+get KEY [--comments] [--raw] [--fields a,b] [--times] [--links] [--ids] [--history]
 create "Summary" [--type Task] [-d "markdown"|-] [--file f.md] [--parent KEY] [--labels a,b] [--project KEY]
                  [--field NAME=VALUE]... [--field-json NAME=JSON]... [--assignee WHO]
 update KEY [--summary S] [-d markdown|-] [--file f.md] [--labels a,b]
@@ -93,6 +93,12 @@ Check the installed version with `jira.py --version`.
 Not covered (use the Jira UI or REST directly): worklogs, Confluence, Compass, attachments.
 Note: comments are authored by the account whose token is configured — if the same account is used by a human and by agents,
 prefix agent comments with an identifier (e.g. `[agent-id]`) so they can be told apart.
+
+## A field given twice is refused (v1.2.2)
+`update`/`create` refuse to run when the same field is set by a dedicated flag AND by `--field`/`--field-json`
+(e.g. `update KEY --file spec.md --field "description="`). Before 1.2.2 the later one silently won, so that exact command emptied
+the description it had just written. Set a field one way only. `get KEY --history` shows who changed which field when
+(text fields as 80-char previews plus lengths) - use it to audit a ticket.
 
 ## Text encoding
 Text given as an argument, via `--file` (read as UTF-8) or on stdin (`-`, read as UTF-8 since 1.2.1) reaches Jira intact.
